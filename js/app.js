@@ -340,6 +340,16 @@
         </div>
         <div class="page-actions">
           ${
+            Store.canManageTables()
+              ? `<button type="button" class="btn btn--secondary btn--sm" id="btn-add-table">
+                  ${icon('plus')}<span>Add table</span>
+                </button>
+                <button type="button" class="btn btn--secondary btn--sm" id="btn-manage-tables">
+                  ${icon('sliders')}<span>Manage</span>
+                </button>`
+              : ''
+          }
+          ${
             Store.isSupabaseMode()
               ? ''
               : `<button type="button" class="btn btn--secondary btn--sm" id="btn-reset-demo">
@@ -415,6 +425,12 @@
         Router.navigate(el.getAttribute('data-nav'));
       });
     });
+
+    const addTableBtn = main.querySelector('#btn-add-table');
+    if (addTableBtn) addTableBtn.addEventListener('click', openAddTableModal);
+
+    const manageTablesBtn = main.querySelector('#btn-manage-tables');
+    if (manageTablesBtn) manageTablesBtn.addEventListener('click', openManageTablesModal);
 
     const resetBtn = main.querySelector('#btn-reset-demo');
     if (resetBtn) resetBtn.addEventListener('click', openResetDemoModal);
@@ -1668,6 +1684,154 @@
     } catch (err) {
       showToast('Could not generate PNG image in this browser.', 'error');
     }
+  }
+
+  function openAddTableModal() {
+    const state = Store.getState();
+    const nextNum = state.tables.reduce((m, t) => Math.max(m, Number(t.id) || 0), 0) + 1;
+
+    openModal({
+      title: 'Add new table',
+      subtitle: 'Choose Snooker or Pool and select or type any table size',
+      size: 'sm',
+      bodyHtml: `
+        <form id="add-table-form" novalidate>
+          <div class="field">
+            <label class="field__label" for="add-table-label">Table name</label>
+            <input type="text" id="add-table-label" class="field__input" value="Table ${nextNum}" maxlength="40" required />
+          </div>
+          <div class="field">
+            <label class="field__label" for="add-table-type">Table type</label>
+            <select id="add-table-type" class="field__input">
+              <option value="Snooker">Snooker</option>
+              <option value="Pool" selected>Pool</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field__label" for="add-table-size-preset">Table size</label>
+            <select id="add-table-size-preset" class="field__input">
+              <option value="9 ft American" selected>9 ft American</option>
+              <option value="8 ft Classic">8 ft Classic</option>
+              <option value="7 ft Bar Box">7 ft Bar Box</option>
+              <option value="12 ft Full-Size">12 ft Full-Size (Snooker)</option>
+              <option value="12 ft Match Grade">12 ft Match Grade (Snooker)</option>
+              <option value="10 ft">10 ft</option>
+              <option value="__custom__">Custom size…</option>
+            </select>
+          </div>
+          <div class="field" id="custom-size-wrap" style="display:none;">
+            <label class="field__label" for="add-table-custom-size">Custom size</label>
+            <input type="text" id="add-table-custom-size" class="field__input" placeholder="e.g. 9 ft Tournament or 6 ft" maxlength="40" />
+          </div>
+          <div class="field__error" id="add-table-error" role="alert" style="display:none;"></div>
+        </form>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn--secondary" data-modal-close>Cancel</button>
+        <button type="submit" form="add-table-form" class="btn btn--primary" id="btn-confirm-add-table">${icon('plus')}<span>Add table</span></button>
+      `,
+      onMount: (modal) => {
+        const form = modal.querySelector('#add-table-form');
+        const labelInput = modal.querySelector('#add-table-label');
+        const typeSelect = modal.querySelector('#add-table-type');
+        const sizePreset = modal.querySelector('#add-table-size-preset');
+        const customWrap = modal.querySelector('#custom-size-wrap');
+        const customInput = modal.querySelector('#add-table-custom-size');
+        const errEl = modal.querySelector('#add-table-error');
+        const submitBtn = modal.querySelector('#btn-confirm-add-table');
+
+        typeSelect.addEventListener('change', () => {
+          if (sizePreset.value === '__custom__') return;
+          sizePreset.value = typeSelect.value === 'Snooker' ? '12 ft Full-Size' : '9 ft American';
+        });
+
+        sizePreset.addEventListener('change', () => {
+          const isCustom = sizePreset.value === '__custom__';
+          customWrap.style.display = isCustom ? 'block' : 'none';
+          if (isCustom) setTimeout(() => customInput.focus(), 30);
+        });
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          errEl.style.display = 'none';
+          const chosenSize = sizePreset.value === '__custom__' ? customInput.value : sizePreset.value;
+          submitBtn.disabled = true;
+          const res = await Store.addTable({
+            label: labelInput.value,
+            type: typeSelect.value,
+            size: chosenSize,
+          });
+          submitBtn.disabled = false;
+          if (!res.ok) {
+            errEl.innerHTML = `${icon('alert')}<span>${escapeHtml(res.error)}</span>`;
+            errEl.style.display = 'flex';
+            return;
+          }
+          closeModal();
+          showToast(`${res.table.label} (${res.table.type} · ${res.table.size}) added.`, 'success');
+        });
+      },
+    });
+  }
+
+  function openManageTablesModal() {
+    const state = Store.getState();
+    const activeMap = state.activeSessions || {};
+
+    openModal({
+      title: 'Manage tables',
+      subtitle: `${state.tables.length} active table${state.tables.length === 1 ? '' : 's'} in this room`,
+      bodyHtml: `
+        <div class="manage-tables-list">
+          ${state.tables
+            .map((t) => {
+              const inUse = Boolean(activeMap[String(t.id)]);
+              return `
+                <div class="manage-table-row">
+                  <div class="manage-table-row__info">
+                    <div class="manage-table-row__title">${escapeHtml(t.label)}</div>
+                    <div class="manage-table-row__sub">${escapeHtml(t.type)} · ${escapeHtml(t.size)} · #${t.id}</div>
+                  </div>
+                  ${
+                    inUse
+                      ? `<span class="badge badge--inuse">In Use</span>`
+                      : `<button type="button" class="btn btn--danger btn--sm" data-remove-table="${t.id}" aria-label="Remove ${escapeHtml(t.label)}">
+                          ${icon('trash')}<span>Remove</span>
+                        </button>`
+                  }
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn--secondary" data-modal-close>Done</button>
+        <button type="button" class="btn btn--primary" id="btn-modal-add-table">${icon('plus')}<span>Add table</span></button>
+      `,
+      onMount: (modal) => {
+        modal.querySelector('#btn-modal-add-table').addEventListener('click', () => {
+          closeModal();
+          openAddTableModal();
+        });
+
+        modal.querySelectorAll('[data-remove-table]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = parseInt(btn.getAttribute('data-remove-table'), 10);
+            const tbl = Store.getTable(id);
+            btn.disabled = true;
+            const res = await Store.removeTable(id);
+            if (!res.ok) {
+              btn.disabled = false;
+              showToast(res.error, 'error');
+              return;
+            }
+            showToast(`${tbl ? tbl.label : 'Table ' + id} removed.`, 'info');
+            openManageTablesModal();
+          });
+        });
+      },
+    });
   }
 
   function openResetDemoModal() {

@@ -1107,6 +1107,130 @@
     return { ok: true, storageWarning: saved.ok ? null : saved.error };
   }
 
+  function canManageTables() {
+    if (!supabaseEnabled) return true;
+    return Boolean(
+      supaState.auth.isStaff &&
+        (supaState.auth.role === 'owner' || supaState.auth.role === 'manager')
+    );
+  }
+
+  async function addTable({ label, type, size }) {
+    const cleanLabel = String(label || '').trim().replace(/\s+/g, ' ');
+    const cleanType = type === 'Snooker' ? 'Snooker' : type === 'Pool' ? 'Pool' : '';
+    const cleanSize = String(size || '').trim().replace(/\s+/g, ' ');
+
+    if (cleanLabel.length < 2 || cleanLabel.length > 40) {
+      return { ok: false, error: 'Table name must be 2 to 40 characters.' };
+    }
+    if (!cleanType) {
+      return { ok: false, error: 'Please select Snooker or Pool.' };
+    }
+    if (cleanSize.length < 2 || cleanSize.length > 40) {
+      return { ok: false, error: 'Please enter a table size (e.g. 9 ft American or 12 ft Full-Size).' };
+    }
+
+    if (supabaseEnabled && sb) {
+      if (!canManageTables() || !supaState.club) {
+        return { ok: false, error: 'Only club owners or managers can add tables.' };
+      }
+      try {
+        const { data: maxRow, error: maxErr } = await sb
+          .from('tables')
+          .select('table_number')
+          .eq('club_id', supaState.club.id)
+          .order('table_number', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (maxErr) throw maxErr;
+        const nextNum = (maxRow && Number(maxRow.table_number) ? Number(maxRow.table_number) : 0) + 1;
+
+        const { data: inserted, error: insErr } = await sb
+          .from('tables')
+          .insert({
+            club_id: supaState.club.id,
+            table_number: nextNum,
+            label: cleanLabel,
+            table_type: cleanType,
+            size: cleanSize,
+            is_active: true,
+          })
+          .select('*')
+          .single();
+
+        if (insErr) throw insErr;
+        const mapped = mapDbTable(inserted);
+        memoryState.tables.push(mapped);
+        memoryState.tables.sort((a, b) => a.id - b.id);
+        notify();
+        return { ok: true, table: mapped };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Could not add table in Supabase.' };
+      }
+    }
+
+    // Local prototype mode
+    refreshFromDisk(true);
+    const state = memoryState || loadInitialLocalState();
+    const maxId = state.tables.reduce((m, t) => Math.max(m, Number(t.id) || 0), 0);
+    const newTable = {
+      id: maxId + 1,
+      label: cleanLabel,
+      type: cleanType,
+      size: cleanSize,
+    };
+    state.tables.push(newTable);
+    const saved = writeRawStorage(state);
+    notify();
+    return { ok: true, table: newTable, storageWarning: saved.ok ? null : saved.error };
+  }
+
+  async function removeTable(tableId) {
+    const existingSession = getActiveSession(tableId);
+    if (existingSession) {
+      return {
+        ok: false,
+        error: `End ${existingSession.playerName}'s active session on Table ${tableId} before removing it.`,
+      };
+    }
+
+    if (supabaseEnabled && sb) {
+      if (!canManageTables() || !supaState.club) {
+        return { ok: false, error: 'Only club owners or managers can remove tables.' };
+      }
+      const tbl = getTable(tableId);
+      if (!tbl || !tbl.uuid) {
+        return { ok: false, error: `Table ${tableId} not found.` };
+      }
+      try {
+        const { error } = await sb
+          .from('tables')
+          .update({ is_active: false })
+          .eq('id', tbl.uuid)
+          .eq('club_id', supaState.club.id);
+
+        if (error) throw error;
+        memoryState.tables = memoryState.tables.filter((t) => Number(t.id) !== Number(tableId));
+        notify();
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Could not remove table in Supabase.' };
+      }
+    }
+
+    // Local prototype mode
+    refreshFromDisk(true);
+    const state = memoryState || loadInitialLocalState();
+    if (state.tables.length <= 1) {
+      return { ok: false, error: 'Keep at least one table in the club.' };
+    }
+    state.tables = state.tables.filter((t) => Number(t.id) !== Number(tableId));
+    const saved = writeRawStorage(state);
+    notify();
+    return { ok: true, storageWarning: saved.ok ? null : saved.error };
+  }
+
   async function clearHistory() {
     if (supabaseEnabled) {
       return { ok: false, error: 'History records are preserved in Supabase.' };
@@ -1178,6 +1302,9 @@
     getCurrentClub,
     getClubDisplayInfo,
     switchClub,
+    canManageTables,
+    addTable,
+    removeTable,
     hasCustomerToken,
     getState,
     getTable,

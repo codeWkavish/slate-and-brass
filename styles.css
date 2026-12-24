@@ -504,6 +504,39 @@ a {
   gap: 12px;
 }
 
+.manage-tables-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.manage-table-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.manage-table-row__info {
+  min-width: 0;
+}
+
+.manage-table-row__title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.manage-table-row__sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .theme-toggle__label {
   display: none;
 }
