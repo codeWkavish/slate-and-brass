@@ -466,6 +466,27 @@ a {
   border-color: var(--border-strong);
 }
 
+.club-switcher {
+  height: 38px;
+  max-width: 190px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.club-switcher:hover,
+.club-switcher:focus {
+  border-color: var(--accent-border);
+  background: var(--surface-hover);
+}
+
 .theme-toggle__label {
   display: none;
 }

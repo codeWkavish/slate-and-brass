@@ -53,6 +53,8 @@
     const isSupa = Store.isSupabaseMode();
     const auth = Store.getAuthState();
     const canViewStaff = !isSupa || auth.isStaff;
+    const clubInfo = Store.getClubDisplayInfo(isCustomer);
+    const availableClubs = isSupa && !isCustomer && auth.isStaff ? Store.getAvailableClubs() : [];
     const currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
     const nextThemeLabel = currentTheme === 'dark' ? 'Light' : 'Dark';
     const themeIcon = currentTheme === 'dark' ? icon('sun') : icon('moon');
@@ -85,6 +87,18 @@
       `;
     }
 
+    const clubSwitcherHtml =
+      availableClubs.length > 1
+        ? `<select class="club-switcher" id="club-switcher" aria-label="Switch room or club">
+            ${availableClubs
+              .map(
+                (c) =>
+                  `<option value="${escapeHtml(c.slug)}" ${c.slug === clubInfo.slug ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
+              )
+              .join('')}
+          </select>`
+        : '';
+
     const signOutHtml =
       isSupa && !isCustomer && auth.user
         ? `<button type="button" class="theme-toggle" id="btn-sign-out" title="Sign out (${escapeHtml(auth.user.email || '')})" aria-label="Sign out">
@@ -94,15 +108,16 @@
 
     header.innerHTML = `
       <div class="topbar__inner">
-        <a class="brand" href="${escapeHtml(Router.getHref('/'))}" data-nav="/" aria-label="${escapeHtml(Config.CLUB.name)} home">
+        <a class="brand" href="${escapeHtml(Router.getHref('/'))}" data-nav="/" aria-label="${escapeHtml(clubInfo.name)} home">
           <span class="brand__logo">${icon('logo')}</span>
           <span class="brand__text">
-            <span class="brand__name">${escapeHtml(Config.CLUB.name)}</span>
-            <span class="brand__sub">${isCustomer ? 'Player Check-In' : escapeHtml(Config.CLUB.tagline)}</span>
+            <span class="brand__name">${escapeHtml(clubInfo.name)}</span>
+            <span class="brand__sub">${isCustomer ? 'Player Check-In' : escapeHtml(clubInfo.tagline)}</span>
           </span>
         </a>
         ${navHtml}
         <div class="topbar__actions">
+          ${clubSwitcherHtml}
           ${liveHtml}
           ${signOutHtml}
           <button type="button" class="theme-toggle" id="theme-toggle-btn" aria-label="Switch to ${nextThemeLabel.toLowerCase()} mode">
@@ -114,6 +129,13 @@
     `;
 
     header.querySelector('#theme-toggle-btn').addEventListener('click', toggleTheme);
+    const clubSwitcher = header.querySelector('#club-switcher');
+    if (clubSwitcher) {
+      clubSwitcher.addEventListener('change', async (e) => {
+        const res = await Store.switchClub(e.target.value);
+        if (!res.ok && res.error) showToast(res.error, 'error');
+      });
+    }
     const signOutBtn = header.querySelector('#btn-sign-out');
     if (signOutBtn) {
       signOutBtn.addEventListener('click', async () => {
@@ -333,7 +355,7 @@
         <div class="stat-card">
           <div class="stat-card__label">Total Tables</div>
           <div class="stat-card__value tabular">${totalTables}</div>
-          <div class="stat-card__hint">3 Snooker · 3 Pool</div>
+          <div class="stat-card__hint">${state.tables.filter((t) => t.type === 'Snooker').length} Snooker · ${state.tables.filter((t) => t.type === 'Pool').length} Pool</div>
         </div>
         <div class="stat-card">
           <div class="stat-card__label">Available</div>
@@ -430,7 +452,8 @@
   }
 
   function renderTableCardHtml(table, session, now) {
-    const tablePath = Router.getTableShortPath(table.id);
+    const clubSlug = Store.getClubDisplayInfo(false).slug;
+    const tablePath = Router.getTableShortPath(table.id, clubSlug);
 
     if (!session) {
       return `
@@ -532,7 +555,7 @@
         if (action === 'extend') handleExtendSession(tableId, 'staff');
         if (action === 'end') openEndSessionModal(tableId, 'staff');
         if (action === 'qr') openTableQrModal(tableId);
-        if (action === 'open-url') Router.navigate(Router.getTableShortPath(tableId));
+        if (action === 'open-url') Router.navigate(Router.getTableShortPath(tableId, Store.getClubDisplayInfo(false).slug));
       });
     });
   }
@@ -851,8 +874,9 @@
       <section class="qr-grid">
         ${state.tables
           .map((table) => {
-            const fullUrl = Router.getTableFullUrl(table.id);
-            const shortPath = Router.getTableShortPath(table.id);
+            const clubSlug = Store.getClubDisplayInfo(false).slug;
+            const fullUrl = Router.getTableFullUrl(table.id, clubSlug);
+            const shortPath = Router.getTableShortPath(table.id, clubSlug);
             const svg = QRCode.toSVG(fullUrl, { size: 176, label: `QR code for ${table.label}` });
             return `
               <article class="qr-card">
@@ -887,7 +911,7 @@
     main.querySelectorAll('[data-open-table]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = parseInt(btn.getAttribute('data-open-table'), 10);
-        Router.navigate(Router.getTableShortPath(id));
+        Router.navigate(Router.getTableShortPath(id, Store.getClubDisplayInfo(false).slug));
       });
     });
 
@@ -949,7 +973,7 @@
               ${state.tables
                 .map(
                   (t) =>
-                    `<button type="button" class="btn btn--secondary btn--sm" data-nav="${escapeHtml(Router.getTableShortPath(t.id))}">${escapeHtml(t.label)}</button>`
+                    `<button type="button" class="btn btn--secondary btn--sm" data-nav="${escapeHtml(Router.getTableShortPath(t.id, route.clubSlug))}">${escapeHtml(t.label)}</button>`
                 )
                 .join('')}
             </div>
@@ -966,7 +990,7 @@
 
     // State C: Just ended session -> Show Final Bill / Receipt
     if (!session && viewState.lastReceipt && Number(viewState.receiptTableId) === Number(table.id)) {
-      renderCustomerReceipt(main, table, viewState.lastReceipt);
+      renderCustomerReceipt(main, table, viewState.lastReceipt, route);
       return;
     }
 
@@ -978,16 +1002,16 @@
 
     // State A: Table Available -> Show Pricing + Name Form
     if (!session) {
-      renderCustomerStart(main, table);
+      renderCustomerStart(main, table, route);
       return;
     }
 
     // State B: Table In Use -> Active Session or Occupied Guard
-    renderCustomerActive(main, table, session);
+    renderCustomerActive(main, table, session, route);
   }
 
-  function renderCustomerStart(main, table) {
-    const shortPath = Router.getTableShortPath(table.id);
+  function renderCustomerStart(main, table, route) {
+    const shortPath = Router.getTableShortPath(table.id, route && route.clubSlug);
 
     main.innerHTML = `
       <div class="customer-wrap">
@@ -1067,7 +1091,7 @@
       clearErr();
 
       if (submitBtn) submitBtn.disabled = true;
-      const result = await Store.startSession(table.id, input.value, 'customer');
+      const result = await Store.startSession(table.id, input.value, 'customer', route && route.clubSlug);
       if (submitBtn) submitBtn.disabled = false;
 
       if (!result.ok) {
@@ -1088,10 +1112,10 @@
     });
   }
 
-  function renderCustomerActive(main, table, session) {
+  function renderCustomerActive(main, table, session, route) {
     const now = Date.now();
     const bill = Pricing.calculateBill(session.startedAt, now, session.bookedMinutes);
-    const shortPath = Router.getTableShortPath(table.id);
+    const shortPath = Router.getTableShortPath(table.id, route && route.clubSlug);
     const extCount = Array.isArray(session.extensions) ? session.extensions.length : 0;
 
     const isSupa = Store.isSupabaseMode();
@@ -1178,7 +1202,7 @@
                       ${otherAvailable
                         .map(
                           (t) =>
-                            `<button type="button" class="btn btn--secondary btn--sm" data-nav="${escapeHtml(Router.getTableShortPath(t.id))}">${escapeHtml(t.label)}</button>`
+                            `<button type="button" class="btn btn--secondary btn--sm" data-nav="${escapeHtml(Router.getTableShortPath(t.id, route && route.clubSlug))}">${escapeHtml(t.label)}</button>`
                         )
                         .join('')}
                     </div>
@@ -1273,8 +1297,8 @@
     });
   }
 
-  function renderCustomerReceipt(main, table, receipt) {
-    const shortPath = Router.getTableShortPath(table.id);
+  function renderCustomerReceipt(main, table, receipt, route) {
+    const shortPath = Router.getTableShortPath(table.id, route && route.clubSlug);
     const durMs = receipt.durationMs != null ? receipt.durationMs : Math.max(0, receipt.endedAt - receipt.startedAt);
     const extCount = Array.isArray(receipt.extensions) ? receipt.extensions.length : 0;
 
@@ -1587,8 +1611,9 @@
   function openTableQrModal(tableId) {
     const table = Store.getTable(tableId);
     if (!table) return;
-    const fullUrl = Router.getTableFullUrl(table.id);
-    const shortPath = Router.getTableShortPath(table.id);
+    const clubSlug = Store.getClubDisplayInfo(false).slug;
+    const fullUrl = Router.getTableFullUrl(table.id, clubSlug);
+    const shortPath = Router.getTableShortPath(table.id, clubSlug);
     const svg = QRCode.toSVG(fullUrl, { size: 220, label: `QR code for ${table.label}` });
 
     openModal({
@@ -1625,10 +1650,11 @@
 
   function downloadTableQrPng(table) {
     try {
-      const fullUrl = Router.getTableFullUrl(table.id);
+      const clubInfo = Store.getClubDisplayInfo(false);
+      const fullUrl = Router.getTableFullUrl(table.id, clubInfo.slug);
       const dataUrl = QRCode.toCardPNG(
         fullUrl,
-        `${Config.CLUB.name} — ${table.label}`,
+        `${clubInfo.name} — ${table.label}`,
         `${table.type} · ${Pricing.formatCurrency(Config.PRICING.basePrice)}/hr then +${Pricing.formatCurrency(Config.PRICING.extraBlockPrice)}/5m`
       );
       const a = document.createElement('a');
@@ -1836,7 +1862,7 @@
     if (!Store.isSupabaseMode()) return;
     const route = Router.getCurrentRoute();
     if (route.name === 'table' && route.validId) {
-      Store.loadCustomerTable(route.tableId);
+      Store.loadCustomerTable(route.tableId, route.clubSlug);
     } else if (Store.getAuthState().isStaff) {
       Store.loadStaffDashboard({ silent: true });
     }
@@ -1923,7 +1949,7 @@
       setInterval(() => {
         const route = Router.getCurrentRoute();
         if (route.name === 'table' && route.validId) {
-          Store.loadCustomerTable(route.tableId);
+          Store.loadCustomerTable(route.tableId, route.clubSlug);
         }
       }, 10000);
     }

@@ -18,6 +18,7 @@
   const SupaCfg = CueClub.SupabaseConfig || {};
 
   const PLAYER_TOKENS_KEY = 'cueclub_player_tokens_v1';
+  const ACTIVE_CLUB_KEY = 'cueclub_active_club_v1';
 
   const supabaseEnabled = Boolean(
     SupaCfg.url &&
@@ -38,6 +39,8 @@
   // Supabase-specific state
   const supaState = {
     club: null,
+    customerClub: null,
+    clubs: [], // [{ role, club }]
     realtimeChannel: null,
     realtimeStatus: 'disconnected', // disconnected | connecting | connected | error
     loading: false,
@@ -285,38 +288,21 @@
      ---------------------------------------------------------------------- */
   async function verifyStaffMembership(user) {
     if (!sb || !user) {
+      supaState.clubs = [];
+      supaState.club = null;
       supaState.auth = { loading: false, user: null, isStaff: false, role: null, error: null };
       return supaState.auth;
     }
 
     try {
-      const { data: clubRow, error: clubErr } = await sb
-        .from('clubs')
-        .select('*')
-        .eq('slug', SupaCfg.clubSlug || 'slate-and-brass')
-        .single();
-
-      if (clubErr || !clubRow) {
-        supaState.auth = {
-          loading: false,
-          user,
-          isStaff: false,
-          role: null,
-          error: 'Club record not found in Supabase. Did you run supabase/schema.sql?',
-        };
-        return supaState.auth;
-      }
-
-      supaState.club = clubRow;
-
-      const { data: staffRow, error: staffErr } = await sb
+      const { data: staffRows, error: staffErr } = await sb
         .from('club_staff')
-        .select('role')
-        .eq('club_id', clubRow.id)
-        .eq('user_id', user.id)
-        .maybeSingle();
+        .select('role, club:clubs(*)')
+        .eq('user_id', user.id);
 
       if (staffErr) {
+        supaState.clubs = [];
+        supaState.club = null;
         supaState.auth = {
           loading: false,
           user,
@@ -327,15 +313,44 @@
         return supaState.auth;
       }
 
+      const validEntries = (staffRows || []).filter((r) => r && r.club && r.club.id);
+      if (validEntries.length === 0) {
+        supaState.clubs = [];
+        supaState.club = null;
+        supaState.auth = {
+          loading: false,
+          user,
+          isStaff: false,
+          role: null,
+          error: 'Your account is signed in, but not listed in club_staff for any club.',
+        };
+        return supaState.auth;
+      }
+
+      supaState.clubs = validEntries;
+
+      let savedSlug = null;
+      try {
+        savedSlug = global.localStorage.getItem(ACTIVE_CLUB_KEY);
+      } catch {}
+
+      const preferred =
+        validEntries.find((e) => savedSlug && e.club.slug === savedSlug) ||
+        validEntries.find((e) => e.club.slug === (SupaCfg.clubSlug || 'slate-and-brass')) ||
+        validEntries[0];
+
+      supaState.club = preferred.club;
       supaState.auth = {
         loading: false,
         user,
-        isStaff: Boolean(staffRow),
-        role: staffRow ? staffRow.role : null,
-        error: staffRow ? null : 'Your account is signed in, but not listed in club_staff for this club.',
+        isStaff: true,
+        role: preferred.role,
+        error: null,
       };
       return supaState.auth;
     } catch (err) {
+      supaState.clubs = [];
+      supaState.club = null;
       supaState.auth = {
         loading: false,
         user,
@@ -553,13 +568,14 @@
     }
   }
 
-  async function loadCustomerTable(tableNumber) {
+  async function loadCustomerTable(tableNumber, clubSlug) {
     if (!supabaseEnabled || !sb) return { ok: true };
+    const targetSlug = clubSlug || SupaCfg.clubSlug || 'slate-and-brass';
     supaState.loading = true;
 
     try {
       const { data, error } = await sb.rpc('get_public_table_view', {
-        p_club_slug: SupaCfg.clubSlug || 'slate-and-brass',
+        p_club_slug: targetSlug,
         p_table_number: Number(tableNumber),
       });
 
@@ -568,17 +584,26 @@
 
       if (!data || !data.ok) {
         const shell = ensureEmptySupabaseShell();
+        if (supaState.customerClub && supaState.customerClub.slug !== targetSlug) {
+          shell.tables = [];
+          shell.activeSessions = {};
+        }
         supaState.otherAvailableTables = [];
         notify();
         return data || { ok: false, error: 'Table not found.' };
       }
 
-      supaState.club = data.club;
+      const prevSlug = supaState.customerClub ? supaState.customerClub.slug : null;
+      supaState.customerClub = data.club;
       supaState.otherAvailableTables = Array.isArray(data.other_available_tables)
         ? data.other_available_tables
         : [];
 
       const shell = ensureEmptySupabaseShell();
+      if (prevSlug && prevSlug !== data.club.slug) {
+        shell.tables = [];
+        shell.activeSessions = {};
+      }
       const tbl = {
         uuid: data.table.uuid,
         id: Number(data.table.id),
@@ -656,10 +681,59 @@
     return supaState.otherAvailableTables;
   }
 
+  function getAvailableClubs() {
+    return supaState.clubs.map((entry) => ({
+      role: entry.role,
+      ...entry.club,
+    }));
+  }
+
+  function getCurrentClub() {
+    return supaState.club;
+  }
+
+  function getClubDisplayInfo(isCustomer) {
+    if (!supabaseEnabled) {
+      return { name: CLUB.name, tagline: CLUB.tagline, slug: SupaCfg.clubSlug || 'slate-and-brass' };
+    }
+    const c = isCustomer ? supaState.customerClub || supaState.club : supaState.club;
+    if (!c) {
+      return { name: CLUB.name, tagline: CLUB.tagline, slug: SupaCfg.clubSlug || 'slate-and-brass' };
+    }
+    return {
+      name: c.name || CLUB.name,
+      tagline: c.tagline || CLUB.tagline,
+      slug: c.slug || SupaCfg.clubSlug || 'slate-and-brass',
+    };
+  }
+
+  async function switchClub(clubSlug) {
+    if (!supabaseEnabled || !sb) return { ok: false };
+    const match = supaState.clubs.find((e) => e.club && e.club.slug === clubSlug);
+    if (!match) return { ok: false, error: 'Club not found in your memberships.' };
+    if (supaState.club && supaState.club.id === match.club.id) return { ok: true };
+
+    unsubscribeRealtime();
+    supaState.club = match.club;
+    supaState.auth.role = match.role;
+    try {
+      global.localStorage.setItem(ACTIVE_CLUB_KEY, match.club.slug);
+    } catch {}
+
+    memoryState = {
+      version: 2,
+      tables: [],
+      activeSessions: {},
+      history: [],
+      updatedAt: Date.now(),
+    };
+    return loadStaffDashboard();
+  }
+
   /* ----------------------------------------------------------------------
      Mutations (Async Promises in both Local & Supabase modes)
      ---------------------------------------------------------------------- */
-  async function startSession(tableId, rawPlayerName, startedBy) {
+  async function startSession(tableId, rawPlayerName, startedBy, clubSlug) {
     const nameCheck = validatePlayerName(rawPlayerName);
     if (!nameCheck.ok) {
       return { ok: false, code: 'INVALID_NAME', error: nameCheck.error };
@@ -688,14 +762,20 @@
         }
 
         // Customer QR start
+        const targetSlug =
+          clubSlug ||
+          (supaState.customerClub && supaState.customerClub.slug) ||
+          SupaCfg.clubSlug ||
+          'slate-and-brass';
+
         const { data, error } = await sb.rpc('start_customer_session', {
-          p_club_slug: SupaCfg.clubSlug || 'slate-and-brass',
+          p_club_slug: targetSlug,
           p_table_number: Number(tableId),
           p_player_name: nameCheck.value,
         });
         if (error) throw error;
         if (!data || !data.ok) {
-          await loadCustomerTable(tableId);
+          await loadCustomerTable(tableId, targetSlug);
           return data || { ok: false, error: 'Could not start session.' };
         }
         const mapped = mapRpcSession(data.session);
@@ -995,6 +1075,10 @@
     getRealtimeStatus,
     isLoading,
     getOtherAvailableTables,
+    getAvailableClubs,
+    getCurrentClub,
+    getClubDisplayInfo,
+    switchClub,
     hasCustomerToken,
     getState,
     getTable,

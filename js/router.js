@@ -15,6 +15,11 @@
   const isFileProtocol = global.location.protocol === 'file:';
   const listeners = new Set();
 
+  function getDefaultClubSlug() {
+    const cfg = CueClub.SupabaseConfig;
+    return (cfg && cfg.clubSlug) || 'slate-and-brass';
+  }
+
   function parsePath(rawPath) {
     const cleaned = String(rawPath || '/')
       .replace(/^#/, '')
@@ -22,13 +27,27 @@
       .replace(/\/+$/, '') || '/';
 
     if (cleaned === '/' || cleaned === '/dashboard' || cleaned === '/index.html') {
-      return { name: 'dashboard', tableId: null, path: '/' };
+      return { name: 'dashboard', tableId: null, clubSlug: null, path: '/' };
     }
     if (cleaned === '/history') {
-      return { name: 'history', tableId: null, path: '/history' };
+      return { name: 'history', tableId: null, clubSlug: null, path: '/history' };
     }
     if (cleaned === '/qr' || cleaned === '/qr-codes') {
-      return { name: 'qr', tableId: null, path: '/qr' };
+      return { name: 'qr', tableId: null, clubSlug: null, path: '/qr' };
+    }
+
+    const clubTableMatch = cleaned.match(/^\/club\/([^/]+)\/table\/([^/]+)$/);
+    if (clubTableMatch) {
+      const slug = decodeURIComponent(clubTableMatch[1]);
+      const rawId = decodeURIComponent(clubTableMatch[2]);
+      const parsedId = /^\d+$/.test(rawId) ? parseInt(rawId, 10) : NaN;
+      return {
+        name: 'table',
+        clubSlug: slug,
+        tableId: Number.isFinite(parsedId) ? parsedId : rawId,
+        validId: Number.isFinite(parsedId) && parsedId > 0,
+        path: `/club/${encodeURIComponent(slug)}/table/${rawId}`,
+      };
     }
 
     const tableMatch = cleaned.match(/^\/table\/([^/]+)$/);
@@ -37,20 +56,25 @@
       const parsedId = /^\d+$/.test(rawId) ? parseInt(rawId, 10) : NaN;
       return {
         name: 'table',
+        clubSlug: getDefaultClubSlug(),
         tableId: Number.isFinite(parsedId) ? parsedId : rawId,
         validId: Number.isFinite(parsedId) && parsedId > 0,
         path: `/table/${rawId}`,
       };
     }
 
-    return { name: 'notfound', tableId: null, path: cleaned };
+    return { name: 'notfound', tableId: null, clubSlug: null, path: cleaned };
   }
 
   function getCurrentRoute() {
-    // Support ?table=1 query shortcut anywhere
+    // Support ?table=1 (and optional ?club=room-2) query shortcut anywhere
     const params = new URLSearchParams(global.location.search);
     const queryTable = params.get('table');
     if (queryTable) {
+      const queryClub = params.get('club');
+      if (queryClub) {
+        return parsePath(`/club/${encodeURIComponent(queryClub)}/table/${encodeURIComponent(queryTable)}`);
+      }
       return parsePath(`/table/${encodeURIComponent(queryTable)}`);
     }
 
@@ -97,16 +121,20 @@
     return isFileProtocol ? '#' + normalized : normalized;
   }
 
-  function getTableShortPath(tableId) {
+  function getTableShortPath(tableId, clubSlug) {
+    const defaultSlug = getDefaultClubSlug();
+    if (clubSlug && clubSlug !== defaultSlug) {
+      return `/club/${encodeURIComponent(clubSlug)}/table/${tableId}`;
+    }
     return `/table/${tableId}`;
   }
 
   /**
    * Builds the full URL encoded inside each table's QR code.
-   * Uses clean `/table/:id` when served via HTTP, or hash fallback on file://.
+   * Uses clean `/table/:id` (or `/club/:slug/table/:id`) over HTTP, or hash fallback on file://.
    */
-  function getTableFullUrl(tableId) {
-    const shortPath = getTableShortPath(tableId);
+  function getTableFullUrl(tableId, clubSlug) {
+    const shortPath = getTableShortPath(tableId, clubSlug);
     if (isFileProtocol) {
       const base = global.location.href.split('#')[0].split('?')[0];
       return `${base}#${shortPath}`;
