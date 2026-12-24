@@ -20,6 +20,7 @@
     receiptTableId: null,
     unlockedOccupiedTables: new Set(), // Tracks tables where customer confirmed "This is my session"
     noticeDismissed: Store.isNoticeDismissed(),
+    authMode: 'signin', // 'signin' | 'register'
     tickIntervalId: null,
   };
 
@@ -1795,31 +1796,74 @@
       return;
     }
 
+    const isRegister = viewState.authMode === 'register';
+
     main.innerHTML = `
       <div class="customer-wrap">
         <section class="customer-card">
-          <div class="customer-hero" style="margin-bottom:20px;">
+          <div class="customer-hero" style="margin-bottom:18px;">
             <div class="receipt-check" style="background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent);">
               ${icon('lock')}
             </div>
-            <h1 class="customer-table-num" style="font-size:26px;">Manager &amp; Staff Sign In</h1>
-            <p class="customer-table-sub">Protected by Supabase Auth &amp; Row Level Security</p>
+            <h1 class="customer-table-num" style="font-size:26px;">${isRegister ? 'Register New Club' : 'Manager &amp; Staff Sign In'}</h1>
+            <p class="customer-table-sub">${isRegister ? 'Create your owner login &amp; tables in Supabase' : 'Protected by Supabase Auth &amp; Row Level Security'}</p>
           </div>
 
-          <form id="manager-signin-form" novalidate>
-            <div class="field">
-              <label class="field__label" for="auth-email">Email</label>
-              <input type="email" id="auth-email" class="field__input" placeholder="manager@yourclub.com" autocomplete="email" required />
-            </div>
-            <div class="field">
-              <label class="field__label" for="auth-password">Password</label>
-              <input type="password" id="auth-password" class="field__input" placeholder="••••••••" autocomplete="current-password" required />
-              <div class="field__error" id="auth-error" role="alert" style="display:none;"></div>
-            </div>
-            <button type="submit" class="btn btn--primary btn--lg btn--block" id="auth-submit-btn">
-              <span>Sign in to dashboard</span>
-            </button>
-          </form>
+          <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+            <button type="button" class="nav-tab ${!isRegister ? 'is-active' : ''}" id="tab-auth-signin" role="tab" aria-selected="${!isRegister}">Sign In</button>
+            <button type="button" class="nav-tab ${isRegister ? 'is-active' : ''}" id="tab-auth-register" role="tab" aria-selected="${isRegister}">Register</button>
+          </div>
+
+          ${
+            isRegister
+              ? `
+                <form id="manager-register-form" novalidate>
+                  <div class="field">
+                    <label class="field__label" for="reg-club-name">Club / Room Name</label>
+                    <input type="text" id="reg-club-name" class="field__input" placeholder="e.g. Slate &amp; Brass — Room 2" maxlength="60" required />
+                  </div>
+                  <div class="auth-grid-2">
+                    <div class="field">
+                      <label class="field__label" for="reg-snooker">Snooker tables</label>
+                      <input type="number" id="reg-snooker" class="field__input tabular" min="0" max="30" value="3" required />
+                    </div>
+                    <div class="field">
+                      <label class="field__label" for="reg-pool">Pool tables</label>
+                      <input type="number" id="reg-pool" class="field__input tabular" min="0" max="30" value="3" required />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label class="field__label" for="reg-email">Owner Email</label>
+                    <input type="email" id="reg-email" class="field__input" placeholder="owner@yourclub.com" autocomplete="email" required />
+                  </div>
+                  <div class="field">
+                    <label class="field__label" for="reg-password">Password (min 6 chars)</label>
+                    <input type="password" id="reg-password" class="field__input" placeholder="••••••••" autocomplete="new-password" required />
+                    <div class="field__error" id="auth-error" role="alert" style="display:none;"></div>
+                    <div class="field__hint" id="auth-info" style="display:none;color:var(--ok);"></div>
+                  </div>
+                  <button type="submit" class="btn btn--primary btn--lg btn--block" id="auth-submit-btn">
+                    <span>Register &amp; create club</span>
+                  </button>
+                </form>
+              `
+              : `
+                <form id="manager-signin-form" novalidate>
+                  <div class="field">
+                    <label class="field__label" for="auth-email">Email</label>
+                    <input type="email" id="auth-email" class="field__input" placeholder="manager@yourclub.com" autocomplete="email" required />
+                  </div>
+                  <div class="field">
+                    <label class="field__label" for="auth-password">Password</label>
+                    <input type="password" id="auth-password" class="field__input" placeholder="••••••••" autocomplete="current-password" required />
+                    <div class="field__error" id="auth-error" role="alert" style="display:none;"></div>
+                  </div>
+                  <button type="submit" class="btn btn--primary btn--lg btn--block" id="auth-submit-btn">
+                    <span>Sign in to dashboard</span>
+                  </button>
+                </form>
+              `
+          }
 
           <p style="margin:16px 0 0;font-size:12px;color:var(--text-muted);text-align:center;">
             Players scanning a table QR code (e.g. <code>/table/1</code>) do not need to sign in.
@@ -1828,11 +1872,69 @@
       </div>
     `;
 
+    main.querySelector('#tab-auth-signin').addEventListener('click', () => {
+      if (viewState.authMode !== 'signin') {
+        viewState.authMode = 'signin';
+        renderManagerAuthGate(main);
+      }
+    });
+    main.querySelector('#tab-auth-register').addEventListener('click', () => {
+      if (viewState.authMode !== 'register') {
+        viewState.authMode = 'register';
+        renderManagerAuthGate(main);
+      }
+    });
+
+    const errEl = main.querySelector('#auth-error');
+    const submitBtn = main.querySelector('#auth-submit-btn');
+
+    if (isRegister) {
+      const regForm = main.querySelector('#manager-register-form');
+      const clubInput = main.querySelector('#reg-club-name');
+      const snookerInput = main.querySelector('#reg-snooker');
+      const poolInput = main.querySelector('#reg-pool');
+      const emailInput = main.querySelector('#reg-email');
+      const passInput = main.querySelector('#reg-password');
+      const infoEl = main.querySelector('#auth-info');
+
+      regForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errEl.style.display = 'none';
+        infoEl.style.display = 'none';
+        submitBtn.disabled = true;
+        try {
+          const res = await Store.registerClubOwner({
+            email: emailInput.value,
+            password: passInput.value,
+            clubName: clubInput.value,
+            snookerCount: snookerInput.value,
+            poolCount: poolInput.value,
+          });
+          if (!res.ok) {
+            errEl.innerHTML = `${icon('alert')}<span>${escapeHtml(res.error)}</span>`;
+            errEl.style.display = 'flex';
+            return;
+          }
+          if (res.needsEmailConfirmation) {
+            infoEl.textContent = `Confirmation email sent to ${res.email}. Click the link in your inbox, then sign in to finish opening your club.`;
+            infoEl.style.display = 'block';
+            showToast('Check your email to confirm your account.', 'info', 6000);
+            return;
+          }
+          showToast(`Club "${res.club ? res.club.name : 'New Club'}" created!`, 'success');
+        } catch (err) {
+          errEl.innerHTML = `${icon('alert')}<span>${escapeHtml(err && err.message ? err.message : 'Registration failed.')}</span>`;
+          errEl.style.display = 'flex';
+        } finally {
+          submitBtn.disabled = false;
+        }
+      });
+      return;
+    }
+
     const form = main.querySelector('#manager-signin-form');
     const emailInput = main.querySelector('#auth-email');
     const passInput = main.querySelector('#auth-password');
-    const errEl = main.querySelector('#auth-error');
-    const submitBtn = main.querySelector('#auth-submit-btn');
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();

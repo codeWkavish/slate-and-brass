@@ -19,6 +19,7 @@
 
   const PLAYER_TOKENS_KEY = 'cueclub_player_tokens_v1';
   const ACTIVE_CLUB_KEY = 'cueclub_active_club_v1';
+  const PENDING_REG_KEY = 'cueclub_pending_reg_v1';
 
   const supabaseEnabled = Boolean(
     SupaCfg.url &&
@@ -313,7 +314,37 @@
         return supaState.auth;
       }
 
-      const validEntries = (staffRows || []).filter((r) => r && r.club && r.club.id);
+      let validEntries = (staffRows || []).filter((r) => r && r.club && r.club.id);
+
+      // If user just confirmed their email after registering, finish creating their club
+      if (validEntries.length === 0) {
+        let pending = null;
+        try {
+          const rawPending = global.localStorage.getItem(PENDING_REG_KEY);
+          pending = rawPending ? JSON.parse(rawPending) : null;
+        } catch {}
+        if (pending && pending.email && user.email && pending.email.toLowerCase() === user.email.toLowerCase()) {
+          const { data: regRes } = await sb.rpc('register_club_owner', {
+            p_club_name: pending.clubName,
+            p_snooker_count: Number(pending.snookerCount),
+            p_pool_count: Number(pending.poolCount),
+          });
+          if (regRes && regRes.ok) {
+            try {
+              global.localStorage.removeItem(PENDING_REG_KEY);
+              if (regRes.club && regRes.club.slug) {
+                global.localStorage.setItem(ACTIVE_CLUB_KEY, regRes.club.slug);
+              }
+            } catch {}
+            const { data: refreshed } = await sb
+              .from('club_staff')
+              .select('role, club:clubs(*)')
+              .eq('user_id', user.id);
+            validEntries = (refreshed || []).filter((r) => r && r.club && r.club.id);
+          }
+        }
+      }
+
       if (validEntries.length === 0) {
         supaState.clubs = [];
         supaState.club = null;
@@ -425,6 +456,73 @@
 
     await loadStaffDashboard();
     return { ok: true };
+  }
+
+  async function registerClubOwner({ email, password, clubName, snookerCount, poolCount }) {
+    if (!sb) return { ok: false, error: 'Supabase is not configured.' };
+
+    const cleanEmail = String(email || '').trim();
+    const cleanClub = String(clubName || '').trim().replace(/\s+/g, ' ');
+    const snooker = Math.max(0, Math.min(30, parseInt(snookerCount, 10) || 0));
+    const pool = Math.max(0, Math.min(30, parseInt(poolCount, 10) || 0));
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { ok: false, error: 'Please enter a valid email address.' };
+    }
+    if (!password || password.length < 6) {
+      return { ok: false, error: 'Password must be at least 6 characters.' };
+    }
+    if (cleanClub.length < 2 || cleanClub.length > 60) {
+      return { ok: false, error: 'Club or room name must be 2 to 60 characters.' };
+    }
+    if (snooker + pool < 1) {
+      return { ok: false, error: 'Please include at least 1 snooker or pool table.' };
+    }
+
+    const { data, error } = await sb.auth.signUp({
+      email: cleanEmail,
+      password,
+    });
+
+    if (error) {
+      return { ok: false, error: error.message || 'Could not register account.' };
+    }
+
+    // If Supabase requires email confirmation, save pending club details for first login
+    if (!data || !data.session) {
+      try {
+        global.localStorage.setItem(
+          PENDING_REG_KEY,
+          JSON.stringify({ email: cleanEmail, clubName: cleanClub, snookerCount: snooker, poolCount: pool })
+        );
+      } catch {}
+      return { ok: true, needsEmailConfirmation: true, email: cleanEmail };
+    }
+
+    // Session is immediately active -> create club, owner role, and tables right now
+    const { data: regData, error: regErr } = await sb.rpc('register_club_owner', {
+      p_club_name: cleanClub,
+      p_snooker_count: snooker,
+      p_pool_count: pool,
+    });
+
+    if (regErr) {
+      return { ok: false, error: regErr.message || 'Account created, but failed to create club.' };
+    }
+    if (!regData || !regData.ok) {
+      return regData || { ok: false, error: 'Could not create club in database.' };
+    }
+
+    try {
+      global.localStorage.removeItem(PENDING_REG_KEY);
+      if (regData.club && regData.club.slug) {
+        global.localStorage.setItem(ACTIVE_CLUB_KEY, regData.club.slug);
+      }
+    } catch {}
+
+    await verifyStaffMembership(data.user);
+    await loadStaffDashboard();
+    return { ok: true, needsEmailConfirmation: false, club: regData.club };
   }
 
   async function signOut() {
@@ -1069,6 +1167,7 @@
     isSupabaseMode,
     getAuthState,
     signIn,
+    registerClubOwner,
     signOut,
     loadStaffDashboard,
     loadCustomerTable,

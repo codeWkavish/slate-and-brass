@@ -959,6 +959,88 @@ end;
 $$;
 
 
+create or replace function public.register_club_owner(
+  p_club_name text,
+  p_snooker_count integer default 3,
+  p_pool_count integer default 3
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_name text;
+  v_base_slug text;
+  v_slug text;
+  v_snooker integer := greatest(0, least(30, coalesce(p_snooker_count, 3)));
+  v_pool integer := greatest(0, least(30, coalesce(p_pool_count, 3)));
+  v_club public.clubs%rowtype;
+  v_num integer := 1;
+  i integer;
+begin
+  if v_uid is null then
+    return jsonb_build_object('ok', false, 'code', 'UNAUTHORIZED', 'error', 'Please sign in first.');
+  end if;
+
+  v_name := btrim(regexp_replace(coalesce(p_club_name, ''), '\s+', ' ', 'g'));
+  if char_length(v_name) < 2 or char_length(v_name) > 60 then
+    return jsonb_build_object('ok', false, 'code', 'INVALID_NAME', 'error', 'Club or room name must be 2 to 60 characters.');
+  end if;
+
+  if v_snooker + v_pool < 1 then
+    return jsonb_build_object('ok', false, 'code', 'INVALID_TABLES', 'error', 'Please include at least 1 snooker or pool table.');
+  end if;
+
+  v_base_slug := btrim(regexp_replace(lower(v_name), '[^a-z0-9]+', '-', 'g'), '-');
+  if v_base_slug = '' then
+    v_base_slug := 'club';
+  end if;
+
+  v_slug := v_base_slug;
+  if exists (select 1 from public.clubs where slug = v_slug) then
+    v_slug := v_base_slug || '-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 4);
+  end if;
+
+  insert into public.clubs (
+    slug, name, tagline, currency_code, currency_symbol,
+    base_minutes, base_price, extra_block_minutes, extra_block_price, extension_minutes
+  ) values (
+    v_slug, v_name, 'Pool & Snooker Lounge', 'INR', '₹',
+    60, 100, 5, 10, 60
+  )
+  returning * into v_club;
+
+  insert into public.club_staff (club_id, user_id, role)
+  values (v_club.id, v_uid, 'owner')
+  on conflict (club_id, user_id) do update set role = 'owner';
+
+  for i in 1..v_snooker loop
+    insert into public.tables (club_id, table_number, label, table_type, size, is_active)
+    values (v_club.id, v_num, 'Snooker ' || i, 'Snooker', '12 ft Full-Size', true);
+    v_num := v_num + 1;
+  end loop;
+
+  for i in 1..v_pool loop
+    insert into public.tables (club_id, table_number, label, table_type, size, is_active)
+    values (v_club.id, v_num, 'Pool ' || i, 'Pool', '9 ft American', true);
+    v_num := v_num + 1;
+  end loop;
+
+  return jsonb_build_object(
+    'ok', true,
+    'club', jsonb_build_object(
+      'id', v_club.id,
+      'slug', v_club.slug,
+      'name', v_club.name,
+      'tagline', v_club.tagline
+    )
+  );
+end;
+$$;
+
+
 -- 9. Explicit Function Grants (Least Privilege)
 -- ----------------------------------------------------------------------------
 
@@ -969,6 +1051,7 @@ revoke all on function public.end_customer_session(uuid, text) from public;
 revoke all on function public.staff_start_session(uuid, text) from public;
 revoke all on function public.staff_extend_session(uuid) from public;
 revoke all on function public.staff_end_session(uuid) from public;
+revoke all on function public.register_club_owner(text, integer, integer) from public;
 
 grant execute on function public.get_public_table_view(text, integer) to anon, authenticated;
 grant execute on function public.start_customer_session(text, integer, text) to anon, authenticated;
@@ -978,6 +1061,7 @@ grant execute on function public.end_customer_session(uuid, text) to anon, authe
 grant execute on function public.staff_start_session(uuid, text) to authenticated;
 grant execute on function public.staff_extend_session(uuid) to authenticated;
 grant execute on function public.staff_end_session(uuid) to authenticated;
+grant execute on function public.register_club_owner(text, integer, integer) to authenticated;
 
 
 -- 10. Enable Supabase Realtime on sessions & tables
