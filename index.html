@@ -7,6 +7,11 @@
   <title>Slate &amp; Brass — Pool &amp; Snooker Club Manager</title>
   <script>
     (function () {
+      if (window.location.protocol !== 'file:' && !document.querySelector('base')) {
+        var b = document.createElement('base');
+        b.href = '/';
+        document.head.appendChild(b);
+      }
       try {
         var saved = localStorage.getItem('cueclub_theme_v1');
         var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
